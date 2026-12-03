@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS users()
     user_password,
     user_role
 )
+
 VALUES
 (
     'admin@example.com',
