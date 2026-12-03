@@ -10,7 +10,7 @@ require_once(__DIR__ . '/../functions/redirect.php');
 define('BASE_URL','http://localhost/it3a');
 
 define('DB_HOST','localhost');
-define('DB_NAME','IT3a_lab_db');
+define('DB_NAME','meeetup');
 define('DB_USER','root');
 define('DB_PASS','');
 
