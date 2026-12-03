@@ -178,3 +178,10 @@ INSERT INTO meetup (
     (1, 4, 2),
     (5, 2, 2),
     (1, 3, 2);
+
+
+
+
+ALTER TABLE goats
+    ADD COLUMN goat_photo VARCHAR(255) NULL DEFAULT NULL
+    AFTER goat_birth_date;
