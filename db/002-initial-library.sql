@@ -1,108 +1,86 @@
--- Table #1 students table
-CREATE TABLE IF NOT EXISTS students (
+-- Table #2 goats
 
-    -- Primary key for the students table
-    student_id INT AUTO_INCREMENT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS goats (
+    -- Primary key for the goats table
+    goat_id INT AUTO_INCREMENT PRIMARY KEY,
 
+    -- Goat details
+    goat_tag_number VARCHAR(20) NOT NULL UNIQUE,
+    goat_breed VARCHAR(50) NOT NULL,
+    goat_sex ENUM('Male', 'Female') NOT NULL,
+    goat_birth_date DATE NOT NULL,
 
-    -- Student name
-    student_first_name VARCHAR(50) NOT NULL,
-    student_last_name VARCHAR(50) NOT NULL,
-
-    -- Student course
-    student_course VARCHAR(50) NOT NULL,
-
-    -- Student created at timestamp
-    student_created_at TIMESTAMP NOT NULL 
+    -- Goat created at timestamp
+    goat_created_at TIMESTAMP NOT NULL
     DEFAULT CURRENT_TIMESTAMP
 
-) ENGINE=InnoDB 
-DEFAULT CHARSET=utf8mb4 
+) ENGINE=InnoDB
+DEFAULT CHARSET=utf8mb4
 COLLATE=utf8mb4_general_ci;
 
--- Table #2 books 
-
-CREATE TABLE IF NOT EXISTS books (
-    -- Primary key for the books table
-    book_id INT AUTO_INCREMENT PRIMARY KEY,
-    -- Book details
-    book_title VARCHAR(50) NOT NULL,
-    book_author VARCHAR(100) NOT NULL,
-    book_category VARCHAR(50) NOT NULL,
-
-    -- Book created at timestamp
-    book_created_at TIMESTAMP NOT NULL
-    DEFAULT CURRENT_TIMESTAMP
-
-
-) ENGINE=InnoDB 
-DEFAULT CHARSET=utf8mb4 
-COLLATE=utf8mb4_general_ci;
-
--- Table #3 borrow
-CREATE TABLE IF NOT EXISTS borrow(
-    borrow_id INT AUTO_INCREMENT PRIMARY KEY,
+-- Table #3 meetup
+CREATE TABLE IF NOT EXISTS meetup(
+    breeding_id INT AUTO_INCREMENT PRIMARY KEY,
 
     -- Foreign key references
-    student_id INT NOT NULL,
-    book_id INT NOT NULL,
+    -- sire_id = the male goat, dam_id = the female goat
+    sire_id INT NOT NULL,
+    dam_id INT NOT NULL,
+    -- user who recorded the breeding
+    user_id INT NOT NULL,
 
-    -- Borrow timestamp not null by default
-    borrow_date TIMESTAMP NOT NULL 
+    -- Breeding timestamp not null by default
+    breeding_date TIMESTAMP NOT NULL
     DEFAULT CURRENT_TIMESTAMP,
 
-    -- Borrow return timestamp  null by default
-    borrow_return_date TIMESTAMP NULL
+    -- Kidding (birth) timestamp null by default
+    breeding_kidding_date TIMESTAMP NULL
     DEFAULT NULL,
 
-    -- Borrow table constraints and foreign keys
-    CONSTRAINT fk_borrow_student
-        FOREIGN KEY (student_id)
-        REFERENCES students(student_id)
+    -- Breeding table constraints and foreign keys
+    CONSTRAINT fk_breeding_sire
+        FOREIGN KEY (sire_id)
+        REFERENCES goats(goat_id)
         ON UPDATE CASCADE
         ON DELETE RESTRICT,
 
-        CONSTRAINT fk_borrow_book
-        FOREIGN KEY (book_id)
-        REFERENCES books(book_id)
+    CONSTRAINT fk_breeding_dam
+        FOREIGN KEY (dam_id)
+        REFERENCES goats(goat_id)
+        ON UPDATE CASCADE
+        ON DELETE RESTRICT,
+
+    CONSTRAINT fk_breeding_user
+        FOREIGN KEY (user_id)
+        REFERENCES users(user_id)
         ON UPDATE CASCADE
         ON DELETE RESTRICT
 
-) ENGINE=InnoDB 
-DEFAULT CHARSET=utf8mb4 
+) ENGINE=InnoDB
+DEFAULT CHARSET=utf8mb4
 COLLATE=utf8mb4_general_ci;
 
--- Insert Statement:Students
-INSERT INTO students (
-    student_first_name,
-    student_last_name,
-    student_course
+-- Insert Statement:Goats
+INSERT INTO goats (
+    goat_tag_number,
+    goat_breed,
+    goat_sex,
+    goat_birth_date
 ) VALUES
-    ('Thrisha', 'Martizano', 'BSIT'),
-    ('Hazel', 'Lihutan', 'BSIT'),
-    ('Kim', 'Lucero', 'BSIT'),
-    ('Ellaiza Jean', 'Balatero', 'BSIT'),
-    ('Mark Lloid', 'Leyson', 'BSCE');
+    ('G-001', 'Boer', 'Male', '2023-03-10'),
+    ('G-002', 'Boer', 'Female', '2023-06-15'),
+    ('G-003', 'Anglo-Nubian', 'Female', '2022-11-02'),
+    ('G-004', 'Saanen', 'Female', '2023-01-20'),
+    ('G-005', 'Kiko', 'Male', '2022-09-05');
 
--- Insert Statement:Books
-INSERT INTO books (
-    book_title,
-    book_author,
-    book_category
+-- Insert Statement:Breeding
+INSERT INTO breeding (
+    sire_id,
+    dam_id,
+    user_id
 ) VALUES
-    ('Project Hail Mary', 'Andy Weir', 'Science Fiction'),
-    ('Harry Potter', 'J.K Rowling', 'Fantasy'),
-    ('The Hobbit', 'J.R.R Tolkien', 'Fantasy'),
-    ('The Great Gatsby', 'F. Scott Fitzgerald', 'Classic Literature'),
-    ('To Kill a Mockingbird', 'Harper Lee', 'Classic Literature');
-
--- Insert Statement:Borrow
-INSERT INTO borrow (
-    student_id,
-    book_id
-) VALUES
-    (1, 2),
-    (2, 1),
-    (3, 4),
-    (4, 5),
-    (5, 3);
+    (1, 2, 2),
+    (5, 3, 2),
+    (1, 4, 2),
+    (5, 2, 2),
+    (1, 3, 2);
