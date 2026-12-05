@@ -231,64 +231,39 @@ if ($section === 'goats') {
 // ------------------------------------------------------------
 if ($section === 'breeding') {
 
-    // Record a breeding
-    if ($action === 'create' && $_SERVER['REQUEST_METHOD'] === 'POST') {
-        $sireId = (int)($_POST['sire_id'] ?? 0);
-        $damId  = (int)($_POST['dam_id'] ?? 0);
-
-        $stmt = $pdo->prepare("SELECT goat_id FROM goats WHERE goat_id = ? AND goat_sex = ?");
-        $stmt->execute([$sireId, 'Male']);
-        $sireOk = (bool)$stmt->fetch();
-        $stmt->execute([$damId, 'Female']);
-        $damOk = (bool)$stmt->fetch();
-
-        if (!$sireOk || !$damOk) {
-            flashAndRedirect('Please choose a valid male sire and female dam.', 'index.php?section=breeding&action=create');
-        }
-
-        $stmt = $pdo->prepare("INSERT INTO breeding (sire_id, dam_id, user_id) VALUES (?,?,?)");
-        $stmt->execute([$sireId, $damId, $userId]);
-
-        logActivity($pdo, $userId, $userEmail, 'create_breeding', 'success');
-        flashAndRedirect('Breeding recorded successfully.', 'index.php?section=breeding');
-    }
-
-    // Record kidding (birth) — POST only
-    if ($action === 'kidding' && $_SERVER['REQUEST_METHOD'] === 'POST') {
-        $breedingId = (int)($_POST['breeding_id'] ?? 0);
+    // Mark a selected goat as done — POST only
+    if ($action === 'done' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $requestId = (int)($_POST['request_id'] ?? 0);
 
         $stmt = $pdo->prepare("
-            UPDATE breeding
-            SET breeding_kidding_date = NOW()
-            WHERE breeding_id = ? AND breeding_kidding_date IS NULL
+            UPDATE breeding_requests
+            SET request_status = 'done', request_done_at = NOW()
+            WHERE request_id = ? AND request_status = 'pending'
         ");
-        $stmt->execute([$breedingId]);
+        $stmt->execute([$requestId]);
 
-        logActivity($pdo, $userId, $userEmail, 'record_kidding', 'success');
-        flashAndRedirect('Kidding recorded.', 'index.php?section=breeding');
+        logActivity($pdo, $userId, $userEmail, 'complete_breeding_request', 'success');
+        flashAndRedirect('Marked as done.', 'index.php?section=breeding');
     }
 
-    // Dropdown data
-    $sires = $pdo->query("SELECT goat_id, goat_tag_number, goat_breed FROM goats WHERE goat_sex = 'Male' ORDER BY goat_tag_number")->fetchAll(PDO::FETCH_ASSOC);
-    $dams  = $pdo->query("SELECT goat_id, goat_tag_number, goat_breed FROM goats WHERE goat_sex = 'Female' ORDER BY goat_tag_number")->fetchAll(PDO::FETCH_ASSOC);
-
-    // Breeding records
-    $breedings = $pdo->query("
+    // Goats selected by users (pending first)
+    $requests = $pdo->query("
         SELECT
-            b.breeding_id,
-            b.breeding_date,
-            b.breeding_kidding_date,
-            sire.goat_tag_number AS sire_tag,
-            sire.goat_breed      AS sire_breed,
-            dam.goat_tag_number  AS dam_tag,
-            dam.goat_breed       AS dam_breed,
+            r.request_id,
+            r.request_status,
+            r.request_created_at,
+            r.request_done_at,
+            g.goat_tag_number,
+            g.goat_breed,
+            g.goat_sex,
+            g.goat_photo,
             u.user_username
-        FROM breeding b
-        INNER JOIN goats sire ON b.sire_id = sire.goat_id
-        INNER JOIN goats dam  ON b.dam_id  = dam.goat_id
-        INNER JOIN users u    ON b.user_id = u.user_id
-        ORDER BY b.breeding_id DESC
+        FROM breeding_requests r
+        INNER JOIN goats g ON r.goat_id = g.goat_id
+        INNER JOIN users u ON r.user_id = u.user_id
+        ORDER BY (r.request_status = 'pending') DESC, r.request_id DESC
     ")->fetchAll(PDO::FETCH_ASSOC);
+
 }
 ?>
 <!DOCTYPE html>
@@ -297,6 +272,7 @@ if ($section === 'breeding') {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Goat Management</title>
+     <link rel="stylesheet" href="<?= BASE_URL ?>/style.css">
 </head>
 <body>
     <h1>Goat Management System</h1>
@@ -436,71 +412,60 @@ if ($section === 'breeding') {
 
 <?php if ($section === 'breeding'): ?>
     <h1>Breeding</h1>
-    <p><a href="index.php?section=breeding&action=create">Record Breeding</a></p>
 
-    <?php if ($action === 'create'): ?>
-        <h2>Record Breeding</h2>
-        <form method="POST">
-            <p>
-                <label>Sire (Male)</label><br>
-                <select name="sire_id" required>
-                    <option value="">-- Select Sire --</option>
-                    <?php foreach ($sires as $s): ?>
-                        <option value="<?= (int)$s['goat_id'] ?>">
-                            <?= htmlspecialchars($s['goat_tag_number'] . ' - ' . $s['goat_breed']) ?>
-                        </option>
-                    <?php endforeach; ?>
-                </select>
-            </p>
-            <p>
-                <label>Dam (Female)</label><br>
-                <select name="dam_id" required>
-                    <option value="">-- Select Dam --</option>
-                    <?php foreach ($dams as $d): ?>
-                        <option value="<?= (int)$d['goat_id'] ?>">
-                            <?= htmlspecialchars($d['goat_tag_number'] . ' - ' . $d['goat_breed']) ?>
-                        </option>
-                    <?php endforeach; ?>
-                </select>
-            </p>
-            <button type="submit">Save</button>
-            <a href="index.php?section=breeding">Cancel</a>
-        </form>
-    <?php endif; ?>
-
-    <h2>Breeding Records</h2>
+    <h2>Selected Goats</h2>
     <table border="1" cellpadding="5">
         <thead>
             <tr>
                 <th>ID</th>
-                <th>Sire</th>
-                <th>Dam</th>
-                <th>Recorded By</th>
-                <th>Breeding Date</th>
-                <th>Kidding Date</th>
+                <th>Photo</th>
+                <th>Tag Number</th>
+                <th>Breed</th>
+                <th>Sex</th>
+                <th>Selected By</th>
+                <th>Selected At</th>
+                <th>Status</th>
                 <th>Actions</th>
             </tr>
         </thead>
         <tbody>
-            <?php foreach ($breedings as $b): ?>
+            <?php if (!$requests): ?>
             <tr>
-                <td><?= htmlspecialchars($b['breeding_id']) ?></td>
-                <td><?= htmlspecialchars($b['sire_tag'] . ' - ' . $b['sire_breed']) ?></td>
-                <td><?= htmlspecialchars($b['dam_tag'] . ' - ' . $b['dam_breed']) ?></td>
-                <td><?= htmlspecialchars($b['user_username']) ?></td>
-                <td><?= htmlspecialchars($b['breeding_date']) ?></td>
+                <td colspan="9">No goats selected yet.</td>
+            </tr>
+            <?php endif; ?>
+
+            <?php foreach ($requests as $r): ?>
+            <tr>
+                <td><?= htmlspecialchars($r['request_id']) ?></td>
                 <td>
-                    <?= $b['breeding_kidding_date']
-                        ? htmlspecialchars($b['breeding_kidding_date'])
-                        : 'Not yet' ?>
+                    <?php if ($r['goat_photo']): ?>
+                        <img src="<?= htmlspecialchars($uploadUrl . $r['goat_photo']) ?>"
+                             alt="Photo of goat <?= htmlspecialchars($r['goat_tag_number']) ?>"
+                             width="60" height="60" style="object-fit:cover;">
+                    <?php else: ?>
+                        No photo
+                    <?php endif; ?>
+                </td>
+                <td><?= htmlspecialchars($r['goat_tag_number']) ?></td>
+                <td><?= htmlspecialchars($r['goat_breed']) ?></td>
+                <td><?= htmlspecialchars($r['goat_sex']) ?></td>
+                <td><?= htmlspecialchars($r['user_username']) ?></td>
+                <td><?= htmlspecialchars($r['request_created_at']) ?></td>
+                <td>
+                    <?php if ($r['request_status'] === 'done'): ?>
+                        Done (<?= htmlspecialchars($r['request_done_at']) ?>)
+                    <?php else: ?>
+                        Pending
+                    <?php endif; ?>
                 </td>
                 <td>
-                    <?php if (!$b['breeding_kidding_date']): ?>
-                        <form method="POST" action="index.php?section=breeding&action=kidding"
+                    <?php if ($r['request_status'] === 'pending'): ?>
+                        <form method="POST" action="index.php?section=breeding&action=done"
                               style="display:inline;"
-                              onsubmit="return confirm('Record kidding for this breeding?');">
-                            <input type="hidden" name="breeding_id" value="<?= (int)$b['breeding_id'] ?>">
-                            <button type="submit">Record Kidding</button>
+                              onsubmit="return confirm('Mark this goat as done?');">
+                            <input type="hidden" name="request_id" value="<?= (int)$r['request_id'] ?>">
+                            <button type="submit">Mark as Done</button>
                         </form>
                     <?php endif; ?>
                 </td>
@@ -508,6 +473,7 @@ if ($section === 'breeding') {
             <?php endforeach; ?>
         </tbody>
     </table>
+
 <?php endif; ?>
 
     <p><a href="../auth/signout.php">Sign out</a></p>
