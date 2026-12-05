@@ -1,784 +1,488 @@
 <?php
 require_once '../../config/config.php';
-// Determine current section
-$section = $_GET['section'] ?? 'students';
 
-// CRUD Operations
+requireRole('manager');
+
+// ------------------------------------------------------------
+// Settings
+// ------------------------------------------------------------
+$uploadDir = __DIR__ . '/../../uploads/goats/';     // filesystem path
+$uploadUrl = BASE_URL . '/uploads/goats/';          // public URL
+$maxPhotoSize = 2 * 1024 * 1024;                    // 2 MB
+
+$section = $_GET['section'] ?? 'goats';
+if (!in_array($section, ['goats', 'breeding'], true)) {
+    $section = 'goats';
+}
 $action = $_GET['action'] ?? '';
 
-//----------------------------------
-//Students
-//----------------------------------
+// ------------------------------------------------------------
+// Helpers
+// ------------------------------------------------------------
 
-//Fetch students
-if($section === 'students'){
-    $stmt = $pdo->query("
-        SELECT *
-        FROM students
-        ORDER by student_id DESC
-        ");
+// Validates and stores an uploaded goat photo.
+// Returns [filename|null, error|null]. [null, null] = nothing uploaded.
+function saveGoatPhoto(array $file, string $uploadDir, int $maxSize): array {
+    $err = $file['error'] ?? UPLOAD_ERR_NO_FILE;
 
-        $students = $stmt->fetchAll();
-}
-
-// Create Student
-if($section==='students' && $action==='create'){
-    if($_SERVER['REQUEST_METHOD'] === 'POST'){
-        $firstName = trim($_POST['student_first_name'] ?? '');
-        $lastName = trim($_POST['student_last_name'] ?? '');
-        $course = trim($_POST['student_course'] ?? '');
-        if($firstName !== '' && $lastName !='' && $course !==''){
-
-        $sql=("
-            INSERT INTO students (
-                student_first_name,
-                student_last_name,
-                student_course
-            )
-            VALUES (?,?,?)
-        ");
-
-      $stmt = $pdo->prepare($sql);
-
-        $stmt->execute([
-            $firstName,
-            $lastName,
-            $course
-        ]);
-
-        $_SESSION['alert'] = 'Student Saved Successfully';
-
-        header("Location: index.php?section=students");
-        exit;
-
-
-        }
+    if ($err === UPLOAD_ERR_NO_FILE) {
+        return [null, null];
+    }
+    if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
+        return [null, 'Photo is too large (max 2 MB).'];
+    }
+    if ($err !== UPLOAD_ERR_OK) {
+        return [null, 'Photo upload failed. Please try again.'];
+    }
+    if ($file['size'] > $maxSize) {
+        return [null, 'Photo is too large (max 2 MB).'];
     }
 
+    // Check the real file type, not the name the browser sent
+    $finfo = new finfo(FILEINFO_MIME_TYPE);
+    $mime = $finfo->file($file['tmp_name']);
+    $allowed = [
+        'image/jpeg' => 'jpg',
+        'image/png'  => 'png',
+        'image/webp' => 'webp',
+    ];
+    if (!isset($allowed[$mime]) || @getimagesize($file['tmp_name']) === false) {
+        return [null, 'Photo must be a JPG, PNG or WEBP image.'];
+    }
+
+    if (!is_dir($uploadDir) && !mkdir($uploadDir, 0755, true)) {
+        return [null, 'Could not create the upload folder.'];
+    }
+
+    // Random server-side filename (never trust the original name)
+    $filename = bin2hex(random_bytes(16)) . '.' . $allowed[$mime];
+
+    if (!move_uploaded_file($file['tmp_name'], $uploadDir . $filename)) {
+        return [null, 'Could not save the uploaded photo.'];
+    }
+
+    return [$filename, null];
 }
 
-// Update Student
-if($section==='students' && $action==='update'){
-    $studentId = (int) ($_GET['id'] ?? 0);
-
-    // Retrieve Student Information
-    $stmt = $pdo->prepare("
-        SELECT *
-        FROM students
-        WHERE student_id = ?
-    ");
-
-    $stmt->execute([$studentId]);
-
-    $student = $stmt->fetch();
-
-    // Update Student Info
-    if($_SERVER['REQUEST_METHOD'] === 'POST'){
-        $firstName = trim($_POST['student_first_name'] ?? '');
-        $lastName = trim($_POST['student_last_name'] ?? '');
-        $course = trim($_POST['student_course'] ?? '');
-        if($firstName !== '' && $lastName !='' && $course !==''){
-
-        $sql =("
-            UPDATE students
-            SET
-                student_first_name=?,
-                student_last_name=?,
-                student_course =?
-            WHERE student_id =?
-        ");
-
-      $stmt = $pdo->prepare($sql);
-
-        $stmt->execute([
-            $firstName,
-            $lastName,
-            $course,
-            $studentId
-        ]);
-
-         $_SESSION['alert'] = 'Student Update Successfully';
-
-        header("Location: index.php?section=students");
-        exit;
-
-
+function deleteGoatPhoto(?string $filename, string $uploadDir): void {
+    if ($filename && preg_match('/^[a-f0-9]{32}\.(jpg|png|webp)$/', $filename)) {
+        $path = $uploadDir . $filename;
+        if (is_file($path)) {
+            unlink($path);
         }
     }
 }
 
-
-//--------------------------------
-// Books
-//--------------------------------
-
-if($section === 'books'){
-    $stmt = $pdo->query("
-        SELECT *
-        FROM books
-        ORDER by book_id DESC
-        ");
-
-        $books = $stmt->fetchAll();
+function flashAndRedirect(string $message, string $url): void {
+    $_SESSION['alert'] = $message;
+    header('Location: ' . $url);
+    exit;
 }
 
-// Create Book
-if($section==='books' && $action==='create'){
-    if($_SERVER['REQUEST_METHOD'] === 'POST'){
-        $bookTitle = trim($_POST['book_title'] ?? '');
-        $bookAuthor = trim($_POST['book_author'] ?? '');
-        $category = trim($_POST['book_category'] ?? '');
-        if($bookTitle !== '' && $bookAuthor !='' && $category !==''){
+function validDate(string $date): bool {
+    $d = DateTime::createFromFormat('Y-m-d', $date);
+    return $d && $d->format('Y-m-d') === $date && $d <= new DateTime('today');
+}
 
-        $sql=("
-            INSERT INTO books (
-                book_title,
-                book_author,
-                book_category
-            )
-            VALUES (?,?,?)
-        ");
+$userId    = $_SESSION['user_id'];
+$userEmail = $_SESSION['user_email'];
 
-      $stmt = $pdo->prepare($sql);
+// ------------------------------------------------------------
+// GOATS
+// ------------------------------------------------------------
+if ($section === 'goats') {
 
-        $stmt->execute([
-            $bookTitle,
-            $bookAuthor,
-            $category
-        ]);
+    // Create goat
+    if ($action === 'create' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $tag   = trim($_POST['goat_tag_number'] ?? '');
+        $breed = trim($_POST['goat_breed'] ?? '');
+        $sex   = $_POST['goat_sex'] ?? '';
+        $birth = trim($_POST['goat_birth_date'] ?? '');
 
-         $_SESSION['alert'] = 'Book Saved Successfully';
-
-        header("Location: index.php?section=books");
-        exit;
-
-
+        if ($tag === '' || $breed === '' || !in_array($sex, ['Male', 'Female'], true)
+            || !validDate($birth) || strlen($tag) > 20 || strlen($breed) > 50) {
+            flashAndRedirect('Please fill in all fields correctly.', 'index.php?section=goats&action=create');
         }
-    }
 
-}
-
-// Update Books
-if($section==='books' && $action==='update'){
-    $book_id = (int) ($_GET['id'] ?? 0);
-
-    // Retrieve Student Information
-    $stmt = $pdo->prepare("
-        SELECT *
-        FROM books
-        WHERE book_id = ?
-    ");
-
-    $stmt->execute([$book_id]);
-
-    $book = $stmt->fetch();
-
-    // Update Book Info
-    if($_SERVER['REQUEST_METHOD'] === 'POST'){
-        $bookTitle = trim($_POST['book_title'] ?? '');
-        $bookAuthor = trim($_POST['book_author'] ?? '');
-        $category = trim($_POST['book_category'] ?? '');
-        if($bookTitle !== '' && $bookAuthor !='' && $category !==''){
-
-        $sql =("
-            UPDATE books
-            SET
-                book_title=?,
-                book_author=?,
-                book_category =?
-            WHERE book_id =?
-        ");
-
-      $stmt = $pdo->prepare($sql);
-
-        $stmt->execute([
-            $bookTitle,
-            $bookAuthor,
-            $category,
-            $book_id
-        ]);
-
-         $_SESSION['alert'] = 'Book Updated Successfully';
-
-        header("Location: index.php?section=books");
-        exit;
-
-
+        [$photo, $photoError] = saveGoatPhoto($_FILES['goat_photo'] ?? [], $uploadDir, $maxPhotoSize);
+        if ($photoError) {
+            flashAndRedirect($photoError, 'index.php?section=goats&action=create');
         }
-    }
-}
 
-//--------------------------------
-// Borrow
-//--------------------------------
-
-// Fetch Borrow Records
-
-if($section === 'borrow'){
-    // Fetch Students for borrow form
-    $stmt=$pdo->query("
-        SELECT
-            student_id,
-            student_first_name,
-            student_last_name
-        FROM students
-        ORDER by student_last_name,student_first_name
-    ");
-    $students = $stmt->fetchAll();
-    // Fecth Books for borrow form
-
-    $stmt=$pdo->query("
-        SELECT
-            book_id,
-            book_title,
-            book_author
-        FROM books
-        ORDER by book_title
-    ");
-
-    $books = $stmt->fetchALL();
-
-        // Fetch Borrow Records for table
-    $stmt = $pdo->query("
-        SELECT
-            borrow.borrow_id,
-            borrow.borrow_date,
-            borrow.borrow_return_date,
-            students.student_first_name,
-            students.student_last_name,
-            books.book_title,
-            books.book_author
-        FROM borrow
-        INNER JOIN students
-            ON borrow.student_id = students.student_id
-        INNER JOIN books
-            ON borrow.book_id = books.book_id
-        ORDER BY borrow.borrow_id DESC
-
-    
-    ");
-
-    $borrows = $stmt->fetchAll();
-    
-
-
-}
-
-// Borrow a Book
- if($_SERVER['REQUEST_METHOD'] === 'POST'){
-        
-        $studentId = (int)($_POST['student_id'] ?? 0);
-        $bookId = (int)($_POST['book_id'] ?? 0);
-
-        if($studentId > 0 && $bookId > 0){
-            
-            // Check if student has an unreturned book
+        try {
             $stmt = $pdo->prepare("
-                SELECT borrow_id
-                FROM borrow
-                WHERE student_id=?
-                  AND borrow_return_date IS NULL
-                LIMIT 1
+                INSERT INTO goats (
+                    goat_tag_number, goat_breed, goat_sex, goat_birth_date, goat_photo
+                ) VALUES (?,?,?,?,?)
             ");
+            $stmt->execute([$tag, $breed, $sex, $birth, $photo]);
 
-            $stmt->execute([$studentId]);
-            $studentBorrow = $stmt->fetch();
-
-            if($studentBorrow){
-                $_SESSION['alert'] = 'This student cannot borrow another book because a previous book has not been returned';
-            } else {
-                
-                // Check if book is already returned
-                $stmt = $pdo->prepare("
-                    SELECT borrow_id
-                    FROM borrow
-                    WHERE book_id=?
-                      AND borrow_return_date IS NULL
-                    LIMIT 1
-                ");
-
-                $stmt->execute([$bookId]);
-                $bookBorrow = $stmt->fetch();
-
-                if($bookBorrow){
-                    $_SESSION['alert'] = 'This book cannot be borrowed because it has not been returned';
-                }else{
-                    
-                    // Create borrow record finally
-                    $stmt = $pdo->prepare("
-                        INSERT INTO borrow(
-                            student_id,
-                            book_id
-                        )
-                        VALUES(?,?)
-                    ");
-
-                    $stmt->execute([
-                        $studentId,
-                        $bookId
-                    ]);
-
-                    $_SESSION['alert'] = 'Book borrowed successfully';
-                }
-            
+            logActivity($pdo, $userId, $userEmail, 'create_goat', 'success');
+            if ($photo) {
+                logActivity($pdo, $userId, $userEmail, 'upload_goat_photo', 'success');
             }
-            header("Location: index.php?section=borrow");
-            exit;
+            flashAndRedirect('Goat saved successfully.', 'index.php?section=goats');
+        } catch (PDOException $e) {
+            deleteGoatPhoto($photo, $uploadDir);
+            logActivity($pdo, $userId, $userEmail, 'create_goat', 'failed');
+            $msg = ($e->getCode() === '23000')
+                ? 'That tag number already exists.'
+                : 'Could not save the goat.';
+            flashAndRedirect($msg, 'index.php?section=goats&action=create');
         }
-        
-    }
-// Return a Book
-   if($section==='borrow' && $action==='return'){
-        $borrowId = (int)($_GET['id'] ?? 0);
-
-        
-            $stmt = $pdo->prepare("
-                UPDATE borrow
-                SET borrow_return_date=NOW()
-                WHERE borrow_id=?
-            ");
-
-            $stmt->execute([$borrowId]);
-
-            $_SESSION['alert'] = 'Book returned successfully';
-        
-
-        header("Location: index.php?section=borrow");
-        exit;
     }
 
+    // Update goat
+    if ($action === 'update') {
+        $goatId = (int)($_GET['id'] ?? 0);
 
+        $stmt = $pdo->prepare("SELECT * FROM goats WHERE goat_id = ?");
+        $stmt->execute([$goatId]);
+        $goat = $stmt->fetch(PDO::FETCH_ASSOC);
 
+        if (!$goat) {
+            flashAndRedirect('Goat not found.', 'index.php?section=goats');
+        }
 
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            $tag   = trim($_POST['goat_tag_number'] ?? '');
+            $breed = trim($_POST['goat_breed'] ?? '');
+            $sex   = $_POST['goat_sex'] ?? '';
+            $birth = trim($_POST['goat_birth_date'] ?? '');
+            $back  = 'index.php?section=goats&action=update&id=' . $goatId;
+
+            if ($tag === '' || $breed === '' || !in_array($sex, ['Male', 'Female'], true)
+                || !validDate($birth) || strlen($tag) > 20 || strlen($breed) > 50) {
+                flashAndRedirect('Please fill in all fields correctly.', $back);
+            }
+
+            [$newPhoto, $photoError] = saveGoatPhoto($_FILES['goat_photo'] ?? [], $uploadDir, $maxPhotoSize);
+            if ($photoError) {
+                flashAndRedirect($photoError, $back);
+            }
+
+            // Decide what the photo column becomes
+            $photo = $goat['goat_photo'];
+            if ($newPhoto) {
+                $photo = $newPhoto;
+            } elseif (isset($_POST['remove_photo'])) {
+                $photo = null;
+            }
+
+            try {
+                $stmt = $pdo->prepare("
+                    UPDATE goats
+                    SET goat_tag_number = ?, goat_breed = ?, goat_sex = ?,
+                        goat_birth_date = ?, goat_photo = ?
+                    WHERE goat_id = ?
+                ");
+                $stmt->execute([$tag, $breed, $sex, $birth, $photo, $goatId]);
+
+                // Remove the old file only after the DB update succeeded
+                if ($photo !== $goat['goat_photo']) {
+                    deleteGoatPhoto($goat['goat_photo'], $uploadDir);
+                    if ($newPhoto) {
+                        logActivity($pdo, $userId, $userEmail, 'upload_goat_photo', 'success');
+                    }
+                }
+                logActivity($pdo, $userId, $userEmail, 'update_goat', 'success');
+                flashAndRedirect('Goat updated successfully.', 'index.php?section=goats');
+            } catch (PDOException $e) {
+                deleteGoatPhoto($newPhoto, $uploadDir);
+                logActivity($pdo, $userId, $userEmail, 'update_goat', 'failed');
+                $msg = ($e->getCode() === '23000')
+                    ? 'That tag number already exists.'
+                    : 'Could not update the goat.';
+                flashAndRedirect($msg, $back);
+            }
+        }
+    }
+
+    // Delete goat (POST only)
+    if ($action === 'delete' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $goatId = (int)($_POST['goat_id'] ?? 0);
+
+        $stmt = $pdo->prepare("SELECT goat_photo FROM goats WHERE goat_id = ?");
+        $stmt->execute([$goatId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$row) {
+            flashAndRedirect('Goat not found.', 'index.php?section=goats');
+        }
+
+        try {
+            $stmt = $pdo->prepare("DELETE FROM goats WHERE goat_id = ?");
+            $stmt->execute([$goatId]);
+            deleteGoatPhoto($row['goat_photo'], $uploadDir);
+            logActivity($pdo, $userId, $userEmail, 'delete_goat', 'success');
+            flashAndRedirect('Goat deleted.', 'index.php?section=goats');
+        } catch (PDOException $e) {
+            logActivity($pdo, $userId, $userEmail, 'delete_goat', 'failed');
+            flashAndRedirect('This goat has breeding records and cannot be deleted.', 'index.php?section=goats');
+        }
+    }
+
+    // Fetch list
+    $goats = $pdo->query("SELECT * FROM goats ORDER BY goat_id DESC")->fetchAll(PDO::FETCH_ASSOC);
+}
+
+// ------------------------------------------------------------
+// BREEDING
+// ------------------------------------------------------------
+if ($section === 'breeding') {
+
+    // Mark a selected goat as done — POST only
+    if ($action === 'done' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $requestId = (int)($_POST['request_id'] ?? 0);
+
+        $stmt = $pdo->prepare("
+            UPDATE breeding_requests
+            SET request_status = 'done', request_done_at = NOW()
+            WHERE request_id = ? AND request_status = 'pending'
+        ");
+        $stmt->execute([$requestId]);
+
+        logActivity($pdo, $userId, $userEmail, 'complete_breeding_request', 'success');
+        flashAndRedirect('Marked as done.', 'index.php?section=breeding');
+    }
+
+    // Goats selected by users (pending first)
+    $requests = $pdo->query("
+        SELECT
+            r.request_id,
+            r.request_status,
+            r.request_created_at,
+            r.request_done_at,
+            g.goat_tag_number,
+            g.goat_breed,
+            g.goat_sex,
+            g.goat_photo,
+            u.user_username
+        FROM breeding_requests r
+        INNER JOIN goats g ON r.goat_id = g.goat_id
+        INNER JOIN users u ON r.user_id = u.user_id
+        ORDER BY (r.request_status = 'pending') DESC, r.request_id DESC
+    ")->fetchAll(PDO::FETCH_ASSOC);
+
+}
 ?>
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Library System</title>
+    <title>Goat Management</title>
+     <link rel="stylesheet" href="<?= BASE_URL ?>/style.css">
 </head>
 <body>
-    <h1>Simple Library System</h1>
+    <h1>Goat Management System</h1>
     <nav>
-        <a href="index.php?section=students">Students</a>
-        <a href="index.php?section=books">Books</a>
-        <a href="index.php?section=borrow">Borrow</a>
+        <a href="index.php?section=goats">Goats</a>
+        <a href="index.php?section=breeding">Breeding</a>
     </nav>
     <hr>
-    <?php if($section=='students'): ?>
-    <h1>Students</h1>
-        <p>
-         <a href="index.php?section=students&action=create">
-                Add Student
-        </a>
-        </p>
 
-        <?php if($action==='create'): ?>
-            <h2>Add student</h2>
+<?php if ($section === 'goats'): ?>
+    <h1>Goats</h1>
+    <p><a href="index.php?section=goats&action=create">Add Goat</a></p>
 
-            <form method="POST">
-                <p>
-                    <label>First Name</label>
-                    <br>
-                    <input type="text"
-                            name="student_first_name"
-                            required
-                    />
-                </p>
-                <p>
-                    <label>Last Name</label>
-                    <br>
-                    <input type="text"
-                            name="student_last_name"
-                            required
-                    />
-                </p>
+    <?php if ($action === 'create'): ?>
+        <h2>Add Goat</h2>
+        <form method="POST" enctype="multipart/form-data">
+            <p>
+                <label>Tag Number</label><br>
+                <input type="text" name="goat_tag_number" maxlength="20" required>
+            </p>
+            <p>
+                <label>Breed</label><br>
+                <input type="text" name="goat_breed" maxlength="50" required>
+            </p>
+            <p>
+                <label>Sex</label><br>
+                <select name="goat_sex" required>
+                    <option value="">-- Select Sex --</option>
+                    <option value="Male">Male</option>
+                    <option value="Female">Female</option>
+                </select>
+            </p>
+            <p>
+                <label>Birth Date</label><br>
+                <input type="date" name="goat_birth_date" max="<?= date('Y-m-d') ?>" required>
+            </p>
+            <p>
+                <label>Photo (JPG, PNG or WEBP, max 2 MB)</label><br>
+                <input type="file" name="goat_photo" accept="image/jpeg,image/png,image/webp">
+            </p>
+            <button type="submit">Save</button>
+            <a href="index.php?section=goats">Cancel</a>
+        </form>
 
-                <p>
-                    <label>Course</label>
-                    <br>
-                    <input type="text"
-                            name="student_course"
-                            required
-                    />
-                </p>
+    <?php elseif ($action === 'update'): ?>
+        <h2>Update Goat</h2>
+        <form method="POST" enctype="multipart/form-data">
+            <p>
+                <label>Tag Number</label><br>
+                <input type="text" name="goat_tag_number" maxlength="20"
+                       value="<?= htmlspecialchars($goat['goat_tag_number']) ?>" required>
+            </p>
+            <p>
+                <label>Breed</label><br>
+                <input type="text" name="goat_breed" maxlength="50"
+                       value="<?= htmlspecialchars($goat['goat_breed']) ?>" required>
+            </p>
+            <p>
+                <label>Sex</label><br>
+                <select name="goat_sex" required>
+                    <option value="Male" <?= $goat['goat_sex'] === 'Male' ? 'selected' : '' ?>>Male</option>
+                    <option value="Female" <?= $goat['goat_sex'] === 'Female' ? 'selected' : '' ?>>Female</option>
+                </select>
+            </p>
+            <p>
+                <label>Birth Date</label><br>
+                <input type="date" name="goat_birth_date" max="<?= date('Y-m-d') ?>"
+                       value="<?= htmlspecialchars($goat['goat_birth_date']) ?>" required>
+            </p>
+            <p>
+                <label>Photo</label><br>
+                <?php if ($goat['goat_photo']): ?>
+                    <img src="<?= htmlspecialchars($uploadUrl . $goat['goat_photo']) ?>"
+                         alt="Photo of goat <?= htmlspecialchars($goat['goat_tag_number']) ?>"
+                         width="150"><br>
+                    <label>
+                        <input type="checkbox" name="remove_photo" value="1"> Remove current photo
+                    </label><br>
+                    <label>Replace with:</label><br>
+                <?php else: ?>
+                    <em>No photo yet.</em><br>
+                <?php endif; ?>
+                <input type="file" name="goat_photo" accept="image/jpeg,image/png,image/webp">
+            </p>
+            <button type="submit">Update</button>
+            <a href="index.php?section=goats">Cancel</a>
+        </form>
 
-                <button type="submit">
-                    Save
-                </button>
-
-                <a href="index.php?section=students">
-                    Cancel
-                </a>
-
-            </form>
-    <?php elseif($action==='update'): ?>
-                
-            <h2>Update Student</h2>
-
-            <form method="POST"> 
-                <p>
-                    <label>First Name</label>
-                    <br>
-                    <input type="text" 
-                        name="student_first_name"
-                        value="<?= htmlspecialchars($student['student_first_name']) ?>"
-                        required
-                />
-                </p>
-                <p>
-                    <label>Last Name</label>
-                    <br>
-                    <input type="text" 
-                    name="student_last_name"
-                    value="<?= htmlspecialchars($student['student_last_name']) ?>"
-                    required
-                />
-                </p>
-                <p>
-                    <label>Course</label>
-                    <br>
-                    <input type="text" 
-                    name="student_course"
-                    value="<?= htmlspecialchars($student['student_course']) ?>"
-                    required
-                />
-                </p>
-
-                <button type="submit">
-                    Update
-                </button>
-
-                <a href="index.php?section=students">
-                    Cancel
-                </a>
-            </form>
-        <?php else: ?>
-            <table cellpadding="5">
-                <thead>
-                    <tr>
-                        <th>ID</th>
-                        <th>First Name</th>
-                        <th>Last Name</th>
-                        <th>Course</th>
-                        <th>Created At</th>
-                        <th>Actions</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <?php foreach($students as $student): ?>
-                    <tr>
-                        <td>
-                            <?= htmlspecialchars($student['student_id']) ?>
-                        </td>
-                        <td>
-                            <?= htmlspecialchars($student['student_first_name']) ?>
-                        </td>
-                        <td>
-                            <?= htmlspecialchars($student['student_last_name']) ?>
-                        </td>
-                        <td>
-                            <?= htmlspecialchars($student['student_course']) ?>
-                        </td>
-                        <td>
-                            <?= htmlspecialchars($student['student_created_at']) ?>
-                        </td>
-                        <td>
-                            <a href ="index.php?section=students&action=update&id=<?= $student['student_id']?>">Edit</a>
-                            |
-                            <a>Delete</a>
-                        </td>
-                    </tr>
-                    <?php endforeach; ?>
-                </tbody>
-            </table>
-        <?php endif; ?>
-
-
-    <?php endif; ?>
-    
-    <?php if($section==='books'): ?>
-        <h1>Books</h1>
-        <p>
-         <a href="index.php?section=books&action=create">
-                Add Book
-        </a>
-        </p>
-
-        <?php if($action==='create'): ?>
-            <h2>Add book</h2>
-
-            <form method="POST">
-                <p>
-                    <label>Book Title</label>
-                    <br>
-                    <input type="text"
-                            name="book_title"
-                            required
-                    />
-                </p>
-                <p>
-                    <label>Author</label>
-                    <br>
-                    <input type="text"
-                            name="book_author"
-                            required
-                    />
-                </p>
-
-                <p>
-                    <label>Category</label>
-                    <br>
-                    <input type="text"
-                            name="book_category"
-                            required
-                    />
-                </p>
-
-                <button type="submit">
-                    Save
-                </button>
-
-                <a href="index.php?section=books">
-                    Cancel
-                </a>
-
-            </form>
-    <?php elseif($action==='update'): ?>
-                
-            <h2>Update books</h2>
-
-            <form method="POST"> 
-                <p>
-                    <label>Book Title</label>
-                    <br>
-                    <input type="text" 
-                        name="book_title"
-                        value="<?= htmlspecialchars($book['book_title']) ?>"
-                        required
-                />
-                </p>
-                <p>
-                    <label>Author</label>
-                    <br>
-                    <input type="text" 
-                    name="book_author"
-                    value="<?= htmlspecialchars($book['book_author']) ?>"
-                    required
-                />
-                </p>
-                <p>
-                    <label>Category</label>
-                    <br>
-                    <input type="text" 
-                    name="book_category"
-                    value="<?= htmlspecialchars($book['book_category']) ?>"
-                    required
-                />
-                </p>
-
-                <button type="submit">
-                    Update
-                </button>
-
-                <a href="index.php?section=books">
-                    Cancel
-                </a>
-            </form>
-        <?php else: ?>
-            <table cellpadding="5" >
-                <thead>
-                    <tr>
-                        <th>ID</th>
-                        <th>Book Title</th>
-                        <th>Author</th>
-                        <th>Category</th>
-                        <th>Created At</th>
-                        <th>Actions</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <?php foreach($books as $book): ?>
-                    <tr>
-                        <td>
-                            <?= htmlspecialchars($book['book_id']) ?>
-                        </td>
-                        <td>
-                            <?= htmlspecialchars($book['book_title']) ?>
-                        </td>
-                        <td>
-                            <?= htmlspecialchars($book['book_author']) ?>
-                        </td>
-                        <td>
-                            <?= htmlspecialchars($book['book_category']) ?>
-                        </td>
-                        <td>
-                            <?= htmlspecialchars($book['book_created_at']) ?>
-                        </td>
-                        <td>
-                            <a href ="index.php?section=books&action=update&id=<?= $book['book_id']?>">Edit</a>
-                            |
-                            <a>Delete</a>
-                        </td>
-                    </tr>
-                    <?php endforeach; ?>
-                </tbody>
-            </table>
-        <?php endif; ?>
-    <?php endif; ?>
-    
-    <?php if($section=='borrow'): ?>
-        <h1>Borrow</h1>
-
-        <p>
-            <a href="index.php?section=borrow&action=create">
-                Borrow a Book
-            </a>
-        </p>
-
-        <?php if($action==='create'): ?>
-                <h3>Borrow a Book</h3>
-                <form method="POST">
-                    <p>
-                        <label>Student: </label>
-                        <br>
-                        <select name="student_id" required>
-                            <option value="">
-                                -- Select Student --
-                            </option>
-
-                            <?php foreach($students as $student): ?>
-
-                                <option value=" <?= $student['student_id'] ?>">
-                                    <?= htmlspecialchars(
-                                        $student['student_first_name'] 
-                                        . " " .
-                                        $student['student_last_name']
-                                    ) ?>
-                                </option>
-
-                            <?php endforeach; ?>
-
-                        </select>
-                    </p>
-                    
-                    <p>
-                        <label>Books: </label>
-                        <br>
-                        <select name="book_id" required>
-                            <option value="">
-                                -- Select Book --
-                            </option>
-
-                            <?php foreach($books as $book): ?>
-
-                                <option value=" <?= $book['book_id'] ?>">
-                                    <?= htmlspecialchars(
-                                        $book['book_title'] 
-                                        . "  " .
-                                        $book['book_author']
-                                    ) ?>
-                                </option>
-                            <?php endforeach; ?>
-
-                        </select>
-                    </p>
-
-                    <button type="submit">
-                        Borrow
-                    </button>
-                    <a href = "index.php?section=borrow">
-                        Cancel
-                    </a>
-                </form>
-                
-        <?php endif; ?>
-        <h2>Borrow Records</h2>
-
-        <table cellpadding="5">
+    <?php else: ?>
+        <table border="1" cellpadding="5">
             <thead>
                 <tr>
-                    <th>Borrow ID</th>
-                    <th>Student Name</th>
-                    <th>Book</th>
-                    <th>Borrow Date</th>
-                    <th>Returned Date</th>
-                    <th>Status</th>
+                    <th>ID</th>
+                    <th>Photo</th>
+                    <th>Tag Number</th>
+                    <th>Breed</th>
+                    <th>Sex</th>
+                    <th>Birth Date</th>
+                    <th>Created At</th>
                     <th>Actions</th>
                 </tr>
             </thead>
-
             <tbody>
-                <?php foreach ($borrows as $borrow): ?>
-                    <tr>
-                        <td>
-                            <?= htmlspecialchars($borrow['borrow_id']) ?>
-                        </td>
-
-                        <td>
-                            <?= htmlspecialchars(
-                                $borrow['student_first_name']
-                                . " " .
-                                $borrow['student_last_name']
-                            ) ?>
-                        </td>
-
-                        <td>
-                            <?= htmlspecialchars(
-                                $borrow['book_title']
-                                . " - " .
-                                $borrow['book_author']
-                            ) ?>
-                        </td>
-
-                        <td>
-                            <?= htmlspecialchars($borrow['borrow_date']) ?>
-                        </td>
-
-                        <td>
-                            <?php if ($borrow['borrow_return_date']): ?>
-                                <?= htmlspecialchars($borrow['borrow_return_date']) ?>
-                            <?php else: ?>
-                                Not Returned
-                            <?php endif; ?>
-                        </td>
-
-                        <td>
-                            <?php if ($borrow['borrow_return_date']): ?>
-                                Returned
-                            <?php else: ?>
-                                Borrowed
-                            <?php endif; ?>
-                        </td>
-
-                        <td>
-                            <?php if (!$borrow['borrow_return_date']): ?>
-                                <a 
-                                    href="index.php?section=borrow&action=return&id=<?= $borrow['borrow_id'] ?>"
-                                    onclick="return confirm('Mark this book as returned?');"
-                                >
-                                    Return Book
-                                </a>
-                            <?php endif; ?>
-                        </td>
-                    </tr>
+                <?php foreach ($goats as $g): ?>
+                <tr>
+                    <td><?= htmlspecialchars($g['goat_id']) ?></td>
+                    <td>
+                        <?php if ($g['goat_photo']): ?>
+                            <img src="<?= htmlspecialchars($uploadUrl . $g['goat_photo']) ?>"
+                                 alt="Photo of goat <?= htmlspecialchars($g['goat_tag_number']) ?>"
+                                 width="60" height="60" style="object-fit:cover;">
+                        <?php else: ?>
+                            No photo
+                        <?php endif; ?>
+                    </td>
+                    <td><?= htmlspecialchars($g['goat_tag_number']) ?></td>
+                    <td><?= htmlspecialchars($g['goat_breed']) ?></td>
+                    <td><?= htmlspecialchars($g['goat_sex']) ?></td>
+                    <td><?= htmlspecialchars($g['goat_birth_date']) ?></td>
+                    <td><?= htmlspecialchars($g['goat_created_at']) ?></td>
+                    <td>
+                        <a href="index.php?section=goats&action=update&id=<?= (int)$g['goat_id'] ?>">Edit</a>
+                        |
+                        <form method="POST" action="index.php?section=goats&action=delete"
+                              style="display:inline;"
+                              onsubmit="return confirm('Delete this goat?');">
+                            <input type="hidden" name="goat_id" value="<?= (int)$g['goat_id'] ?>">
+                            <button type="submit">Delete</button>
+                        </form>
+                    </td>
+                </tr>
                 <?php endforeach; ?>
             </tbody>
         </table>
     <?php endif; ?>
+<?php endif; ?>
 
-    <a href="../auth/signout.php">Sign out</a>
+<?php if ($section === 'breeding'): ?>
+    <h1>Breeding</h1>
 
-</body>
-<?php if (isset($_SESSION['alert'])): ?>
-    <script>
-        alert(<?=json_encode($_SESSION['alert']) ?>);
-    </script>
+    <h2>Selected Goats</h2>
+    <table border="1" cellpadding="5">
+        <thead>
+            <tr>
+                <th>ID</th>
+                <th>Photo</th>
+                <th>Tag Number</th>
+                <th>Breed</th>
+                <th>Sex</th>
+                <th>Selected By</th>
+                <th>Selected At</th>
+                <th>Status</th>
+                <th>Actions</th>
+            </tr>
+        </thead>
+        <tbody>
+            <?php if (!$requests): ?>
+            <tr>
+                <td colspan="9">No goats selected yet.</td>
+            </tr>
+            <?php endif; ?>
 
-    <?php unset($_SESSION['alert']); ?>
+            <?php foreach ($requests as $r): ?>
+            <tr>
+                <td><?= htmlspecialchars($r['request_id']) ?></td>
+                <td>
+                    <?php if ($r['goat_photo']): ?>
+                        <img src="<?= htmlspecialchars($uploadUrl . $r['goat_photo']) ?>"
+                             alt="Photo of goat <?= htmlspecialchars($r['goat_tag_number']) ?>"
+                             width="60" height="60" style="object-fit:cover;">
+                    <?php else: ?>
+                        No photo
+                    <?php endif; ?>
+                </td>
+                <td><?= htmlspecialchars($r['goat_tag_number']) ?></td>
+                <td><?= htmlspecialchars($r['goat_breed']) ?></td>
+                <td><?= htmlspecialchars($r['goat_sex']) ?></td>
+                <td><?= htmlspecialchars($r['user_username']) ?></td>
+                <td><?= htmlspecialchars($r['request_created_at']) ?></td>
+                <td>
+                    <?php if ($r['request_status'] === 'done'): ?>
+                        Done (<?= htmlspecialchars($r['request_done_at']) ?>)
+                    <?php else: ?>
+                        Pending
+                    <?php endif; ?>
+                </td>
+                <td>
+                    <?php if ($r['request_status'] === 'pending'): ?>
+                        <form method="POST" action="index.php?section=breeding&action=done"
+                              style="display:inline;"
+                              onsubmit="return confirm('Mark this goat as done?');">
+                            <input type="hidden" name="request_id" value="<?= (int)$r['request_id'] ?>">
+                            <button type="submit">Mark as Done</button>
+                        </form>
+                    <?php endif; ?>
+                </td>
+            </tr>
+            <?php endforeach; ?>
+        </tbody>
+    </table>
 
 <?php endif; ?>
 
+    <p><a href="../auth/signout.php">Sign out</a></p>
+
+<?php if (isset($_SESSION['alert'])): ?>
+    <script>
+        alert(<?= json_encode($_SESSION['alert']) ?>);
+    </script>
+    <?php unset($_SESSION['alert']); ?>
+<?php endif; ?>
+</body>
 </html>
